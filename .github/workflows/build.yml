@@ -1,0 +1,301 @@
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+      - name: Criar projeto
+        run: |
+          mkdir -p $(dirname app/build.gradle.kts)
+          cat > app/build.gradle.kts <<'FIM_ARQUIVO'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.fluidez.painel"
+              compileSdk = 34
+              defaultConfig {
+                  applicationId = "com.fluidez.painel"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies {
+              implementation("dev.rikka.shizuku:api:13.1.5")
+              implementation("dev.rikka.shizuku:provider:13.1.5")
+          }
+          FIM_ARQUIVO
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'FIM_ARQUIVO'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+              <application
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <provider
+                      android:name="rikka.shizuku.ShizukuProvider"
+                      android:authorities="${applicationId}.shizuku"
+                      android:enabled="true"
+                      android:exported="true"
+                      android:multiprocess="false"
+                      android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+              </application>
+          </manifest>
+          FIM_ARQUIVO
+          mkdir -p $(dirname app/src/main/java/com/fluidez/painel/MainActivity.kt)
+          cat > app/src/main/java/com/fluidez/painel/MainActivity.kt <<'FIM_ARQUIVO'
+          package com.fluidez.painel
+
+          import android.app.Activity
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.*
+          import rikka.shizuku.Shizuku
+          import kotlin.concurrent.thread
+
+          class MainActivity : Activity() {
+              private var useRoot = false
+              private var pkg = "com.dts.freefiremax"
+              private lateinit var log: TextView
+              private lateinit var status: TextView
+
+              private val BG = Color.parseColor("#0E0F14")
+              private val CARD = Color.parseColor("#181A22")
+              private val AC = Color.parseColor("#FF5A1F")
+              private val TX = Color.parseColor("#F1F2F6")
+              private val MUT = Color.parseColor("#9AA0B4")
+              private val BTN = Color.parseColor("#262938")
+
+              private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ -> runOnUiThread { refreshStatus() } }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun box(c: Int, r: Int = 14) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+
+              private fun animCmd(v: String) =
+                  "settings put global window_animation_scale $v; settings put global transition_animation_scale $v; settings put global animator_duration_scale $v"
+              private fun hz(v: Int) =
+                  "settings put system min_refresh_rate $v.0; settings put system peak_refresh_rate $v.0"
+
+              override fun onCreate(s: Bundle?) {
+                  super.onCreate(s)
+                  Shizuku.addRequestPermissionResultListener(permListener)
+                  val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(40), dp(14), dp(24)) }
+                  val scroll = ScrollView(this).apply { setBackgroundColor(BG); addView(root) }
+                  setContentView(scroll)
+
+                  root.addView(TextView(this).apply {
+                      text = "⚡ Painel de Fluidez"; textSize = 24f; setTextColor(TX); setPadding(0, 0, 0, dp(4))
+                  })
+                  status = TextView(this).apply { textSize = 13f; setTextColor(MUT); setPadding(0, 0, 0, dp(10)) }
+                  root.addView(status)
+
+                  // Modo de execução
+                  val modo = card(root, "Modo de execução")
+                  val r1 = LinearLayout(this)
+                  r1.addView(chip("Shizuku") { useRoot = false; refreshStatus(); askShizuku() }, lp())
+                  r1.addView(chip("Root") { useRoot = true; refreshStatus() }, lp())
+                  modo.addView(r1)
+
+                  val jogo = card(root, "Jogo alvo")
+                  val r2 = LinearLayout(this)
+                  r2.addView(chip("Free Fire Max") { pkg = "com.dts.freefiremax"; toast("Free Fire Max") }, lp())
+                  r2.addView(chip("Free Fire") { pkg = "com.dts.freefireth"; toast("Free Fire") }, lp())
+                  jogo.addView(r2)
+
+                  val an = card(root, "🎞️ Escala de animação")
+                  val hs = HorizontalScrollView(this)
+                  val ar = LinearLayout(this)
+                  listOf("0", "0.1", "0.5", "1", "1.5", "2", "3", "4", "5", "10").forEach { v ->
+                      ar.addView(chip("${v}x") { exec(animCmd(v)) }, lp())
+                  }
+                  hs.addView(ar); an.addView(hs)
+
+                  val tela = card(root, "🖥️ Taxa de atualização (Hz)")
+                  val tr = LinearLayout(this)
+                  listOf(60, 90, 120, 144).forEach { v -> tr.addView(chip("$v Hz") { exec(hz(v)) }, lp()) }
+                  tela.addView(tr)
+
+                  section(root, "🎮 Desempenho do jogo", listOf(
+                      "Modo de jogo: desempenho (Android 12+)" to { "cmd game mode performance $pkg" },
+                      "Compilar o jogo (mais rápido)" to { "cmd package compile -m speed-profile -f $pkg" },
+                      "Fechar o jogo por completo" to { "am force-stop $pkg" },
+                      "Abrir o jogo" to { "monkey -p $pkg -c android.intent.category.LAUNCHER 1" }
+                  ))
+                  section(root, "🧹 Memória e cache", listOf(
+                      "Limpar processos em segundo plano" to { "am kill-all" },
+                      "Limpar cache de todos os apps" to { "pm trim-caches 999G" },
+                      "Ver memória livre" to { "dumpsys meminfo | grep -E 'Free RAM|Used RAM'" }
+                  ))
+                  section(root, "👆 Toque", listOf(
+                      "Velocidade do ponteiro máxima" to { "settings put system pointer_speed 7" },
+                      "Toque longo mais rápido (250 ms)" to { "settings put secure long_press_timeout 250" }
+                  ))
+                  section(root, "🚀 Modo turbo (tudo de uma vez)", listOf(
+                      "ATIVAR TURBO" to {
+                          listOf(animCmd("0.5"), hz(120), "cmd game mode performance $pkg", "am kill-all",
+                              "settings put system pointer_speed 7").joinToString("; ")
+                      }
+                  ))
+                  section(root, "♻️ Restaurar padrão", listOf(
+                      "Animações em 1x" to { animCmd("1") },
+                      "Taxa de atualização automática" to { "settings delete system min_refresh_rate; settings delete system peak_refresh_rate" },
+                      "Toque e ponteiro padrão" to { "settings put system pointer_speed 0; settings put secure long_press_timeout 400" },
+                      "Modo de jogo padrão" to { "cmd game mode standard $pkg" }
+                  ))
+
+                  val cu = card(root, "⌨️ Seu comando shell")
+                  val et = EditText(this).apply {
+                      hint = "settings put global ..."; setHintTextColor(MUT); setTextColor(TX); textSize = 13f
+                      background = box(BTN, 10); setPadding(dp(10), dp(10), dp(10), dp(10))
+                  }
+                  cu.addView(et)
+                  cu.addView(action("Executar") { exec(et.text.toString()) })
+
+                  val sl = card(root, "Resultado")
+                  log = TextView(this).apply { textSize = 12f; setTextColor(TX); typeface = android.graphics.Typeface.MONOSPACE; text = "Pronto." }
+                  sl.addView(log)
+                  refreshStatus()
+              }
+
+              private fun lp() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                  .apply { rightMargin = dp(6) }
+
+              private fun card(parent: LinearLayout, title: String): LinearLayout {
+                  val c = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL; background = box(CARD, 16); setPadding(dp(14), dp(12), dp(14), dp(12))
+                  }
+                  c.addView(TextView(this).apply { text = title; textSize = 15f; setTextColor(TX); setPadding(0, 0, 0, dp(8)) })
+                  parent.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                  return c
+              }
+
+              private fun chip(t: String, f: () -> Unit) = Button(this).apply {
+                  text = t; isAllCaps = false; setTextColor(TX); textSize = 13f; background = box(BTN, 10)
+                  minHeight = 0; minimumHeight = dp(40); setOnClickListener { f() }
+              }
+
+              private fun action(t: String, f: () -> Unit) = Button(this).apply {
+                  text = t; isAllCaps = false; setTextColor(Color.WHITE); textSize = 14f; background = box(AC, 12)
+                  minimumHeight = dp(44); setOnClickListener { f() }
+                  layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+              }
+
+              private fun section(parent: LinearLayout, title: String, items: List<Pair<String, () -> String>>) {
+                  val c = card(parent, title)
+                  items.forEach { (n, f) -> c.addView(action("▶  $n") { exec(f()) }) }
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
+              private fun refreshStatus() {
+                  status.text = if (useRoot) "Modo: Root" else try {
+                      when {
+                          !Shizuku.pingBinder() -> "Modo: Shizuku (não está rodando, abra o app Shizuku)"
+                          Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> "Modo: Shizuku (permitido ✅)"
+                          else -> "Modo: Shizuku (falta permissão)"
+                      }
+                  } catch (e: Throwable) { "Modo: Shizuku (indisponível)" }
+              }
+
+              private fun askShizuku() {
+                  try {
+                      if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED)
+                          Shizuku.requestPermission(1)
+                  } catch (e: Throwable) { }
+              }
+
+              private fun shizukuProcess(cmd: String): Process {
+                  val m = Shizuku::class.java.getDeclaredMethod(
+                      "newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+                  m.isAccessible = true
+                  return m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+              }
+
+              private fun exec(cmd: String) {
+                  if (cmd.isBlank()) return
+                  log.text = "$ $cmd"
+                  if (!useRoot) {
+                      try {
+                          if (!Shizuku.pingBinder()) { log.text = "Shizuku não está rodando."; return }
+                          if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                              Shizuku.requestPermission(1); return
+                          }
+                      } catch (e: Throwable) { log.text = "Shizuku indisponível."; return }
+                  }
+                  thread {
+                      val out = try {
+                          val p = if (useRoot) Runtime.getRuntime().exec(arrayOf("su", "-c", cmd)) else shizukuProcess(cmd)
+                          val o = p.inputStream.bufferedReader().readText() + p.errorStream.bufferedReader().readText()
+                          p.waitFor()
+                          if (o.isBlank()) "✅ Executado" else o.trim()
+                      } catch (e: Throwable) { "Erro: " + (e.message ?: e.javaClass.simpleName) }
+                      runOnUiThread { log.text = "$ $cmd\n\n$out" }
+                  }
+              }
+
+              override fun onDestroy() {
+                  Shizuku.removeRequestPermissionResultListener(permListener)
+                  super.onDestroy()
+              }
+          }
+          FIM_ARQUIVO
+          mkdir -p $(dirname app/src/main/res/values/themes.xml)
+          cat > app/src/main/res/values/themes.xml <<'FIM_ARQUIVO'
+          <resources>
+              <string name="app_name">Painel de Fluidez</string>
+          </resources>
+          FIM_ARQUIVO
+          mkdir -p $(dirname build.gradle.kts)
+          cat > build.gradle.kts <<'FIM_ARQUIVO'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          FIM_ARQUIVO
+          mkdir -p $(dirname gradle.properties)
+          cat > gradle.properties <<'FIM_ARQUIVO'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          FIM_ARQUIVO
+          mkdir -p $(dirname settings.gradle.kts)
+          cat > settings.gradle.kts <<'FIM_ARQUIVO'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "PainelFluidez"
+          include(":app")
+          FIM_ARQUIVO
+      - name: Compilar
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PainelFluidez-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
